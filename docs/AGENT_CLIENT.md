@@ -6,6 +6,7 @@
 
 - API 地址从环境变量 `AGENT_LOG_BASE_URL` 读取；Bearer token 从 `AGENT_LOG_TOKEN` 读取。token 不写入源码、输出、请求日志或离线队列。也可以在程序内传入 token，但生产代码应优先由受控环境注入。
 - 客户端会在创建时拒绝非 HTTPS 的远程地址；仅允许 `localhost`、`127.0.0.1` 和 `[::1]` 使用 HTTP 作本地开发。地址不得包含 URL 用户名/密码、query 或 fragment。
+- 客户端拒绝跟随所有 HTTP 重定向；3xx 会作为 HTTP 错误返回，避免 Bearer token 被转发到重定向目标。
 - `enroll()` 和 `claim()` 的 enrollment key/invite code 只作为本次内存请求参数使用，客户端不自动保存；调用方不得把它们打印或写日志。
 - 操作只允许 OpenAPI `OperationFields` 的字段：`operation_type`、`status`、`error_category`、`summary`、`target`、时间字段、关联 UUID 和 `details`。未知字段会被拒绝。
 - 客户端在入队前会对常见 Bearer/JWT/密钥前缀、疑似卡号及名字包含 `token`、`password`、`secret`、`api_key`、`cookie` 等的 details 字段尽量脱敏。脱敏不是安全许可：严禁写入提示词、对话正文、密码、API key、验证码、卡号、enrollment key 或 token。
@@ -60,7 +61,7 @@ python -m unittest discover -s tests -p 'test_agent_client.py' -v
 python tests/test_agent_client.py -v
 ```
 
-测试使用进程内 `ThreadingHTTPServer`，不依赖网络成功或真实 token，覆盖离线→上线批量补报、部分成功、冲突/无效保留、秘密不入队列、同键幂等、单条请求体不携带幂等键及基本 POSIX 加锁/权限。客户端本仓库单测 9 项全部通过，使用进程内 HTTP mock，不访问线上 API。
+测试使用进程内 `ThreadingHTTPServer`，不依赖网络成功或真实 token，覆盖离线→上线批量补报、部分成功、冲突/无效保留、秘密不入队列、同键幂等、单条请求体不携带幂等键及基本 POSIX 加锁/权限。本仓库客户端单测 10 项全部通过，使用进程内 mock，不访问线上 API。
 
 ## 上线前缺口与边界
 

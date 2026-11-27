@@ -6,9 +6,10 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "examples"))
-from agent_client import AgentClient, AgentHTTPError
+from agent_client import AgentClient, AgentHTTPError, _NoRedirectHandler
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -149,6 +150,12 @@ class AgentClientTests(unittest.TestCase):
             self.client._request("GET", "/redirect")
         self.assertEqual(caught.exception.status, 302)
         self.assertEqual(Handler.redirect_authorization, [])
+
+    def test_https_to_http_redirect_is_refused(self):
+        request = Request("https://api.example.invalid/v1", headers={"Authorization": "Bearer test-token"})
+        redirected = _NoRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, f"{self.base}/redirect-target")
+        self.assertIsNone(redirected)
 
     def test_same_key_is_idempotent_and_mismatch_is_retained_error(self):
         self.client.queue_operation(self.op("same"), "same")
