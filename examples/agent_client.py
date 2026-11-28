@@ -248,6 +248,9 @@ class AgentClient:
                 batch = items[:100]
                 try:
                     result = self._request("POST", "/v1/agent/operations/batch", {"operations": batch})[1]
+                except AgentHTTPError as exc:
+                    summary["http_error"] = exc.status
+                    break
                 except AgentClientError:
                     summary["offline"] = True
                     break

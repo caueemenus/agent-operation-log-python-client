@@ -49,7 +49,7 @@ result = client.flush_queue()
 #  'conflict': 1, 'invalid': 1, 'retained': 2}
 ```
 
-`flush_queue()` 使用 `/v1/agent/operations/batch`，每批最多 100 项。`accepted` 和 `replayed` 逐项移除；`conflict` 与 `invalid` 逐项保留，并在返回值中明确计数，方便人工修复但不得复用冲突键。网络、超时、认证或其他请求级错误会保留未确认项；请求级认证错误不会假装成功。服务端按数组顺序独立处理，因此允许部分成功。
+`flush_queue()` 使用 `/v1/agent/operations/batch`，每批最多 100 项。`accepted` 和 `replayed` 逐项移除；`conflict` 与 `invalid` 逐项保留，并在返回值中明确计数，方便人工修复但不得复用冲突键。连接/超时错误会设置 `offline: true`；服务端 HTTP 错误则设置 `http_error` 为状态码（例如撤销 token 后的 `401`）。两类请求级错误都保留未确认项，不会假装成功。服务端按数组顺序独立处理，因此允许部分成功。
 
 ## 测试
 
@@ -61,7 +61,7 @@ python -m unittest discover -s tests -p 'test_agent_client.py' -v
 python tests/test_agent_client.py -v
 ```
 
-测试使用进程内 `ThreadingHTTPServer`，不依赖网络成功或真实 token，覆盖离线→上线批量补报、部分成功、冲突/无效保留、秘密不入队列、同键幂等、单条请求体不携带幂等键及基本 POSIX 加锁/权限。本仓库客户端单测 10 项全部通过，使用进程内 mock，不访问线上 API。
+测试使用进程内 `ThreadingHTTPServer`，不依赖网络成功或真实 token，覆盖离线→上线批量补报、部分成功、冲突/无效保留、秘密不入队列、同键幂等、单条请求体不携带幂等键及基本 POSIX 加锁/权限。最新版全量 Python 测试为 15 项通过、1 项跳过；跳过的是未配置线上 `API_BASE` 的黑盒测试。
 
 ## 上线前缺口与边界
 

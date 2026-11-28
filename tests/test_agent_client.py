@@ -37,6 +37,9 @@ class Handler(BaseHTTPRequestHandler):
             if Handler.mode == "offline":
                 self._json(503, {"title": "unavailable"})
                 return
+            if Handler.mode == "unauthorized":
+                self._json(401, {"title": "invalid_token"})
+                return
             results = []
             for i, item in enumerate(body["operations"]):
                 result = "conflict" if item["idempotency_key"] == "conflict" else (
@@ -132,6 +135,17 @@ class AgentClientTests(unittest.TestCase):
         result = self.client.flush_queue()
         self.assertEqual((result["accepted"], result["conflict"], result["invalid"]), (1, 1, 1))
         self.assertEqual([x["idempotency_key"] for x in json.loads(self.queue.read_text())["items"]], ["conflict", "invalid"])
+
+    def test_http_auth_error_is_not_misreported_as_offline_and_keeps_queue(self):
+        self.client.queue_operation(self.op("revoked"), "revoked-token-backlog")
+        Handler.mode = "unauthorized"
+
+        result = self.client.flush_queue()
+
+        self.assertEqual(result.get("http_error"), 401)
+        self.assertNotIn("offline", result)
+        self.assertEqual(result["retained"], 1)
+        self.assertEqual(len(json.loads(self.queue.read_text())["items"]), 1)
 
     def test_secret_is_not_queued_and_http_error_is_not_retried_as_offline(self):
         self.client.queue_operation({"operation_type": "other", "status": "succeeded",
