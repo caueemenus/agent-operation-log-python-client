@@ -40,6 +40,9 @@ class Handler(BaseHTTPRequestHandler):
             if Handler.mode == "unauthorized":
                 self._json(401, {"title": "invalid_token"})
                 return
+            if Handler.mode.startswith("batch_"):
+                self._json(int(Handler.mode.split("_", 1)[1]), {"title": "temporary test response"})
+                return
             results = []
             for i, item in enumerate(body["operations"]):
                 result = "conflict" if item["idempotency_key"] == "conflict" else (
@@ -48,6 +51,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"results": results})
         elif self.path.endswith("/operations"):
             Handler.single.append((self.headers.get("Idempotency-Key"), body))
+            if Handler.mode.startswith("single_"):
+                self._json(int(Handler.mode.split("_", 1)[1]), {"title": "temporary test response"})
+                return
             self._json(201, {"result": "accepted", "operation": body})
         elif self.path.endswith("/heartbeat"):
             self._json(200, {"last_seen_at": "2026-01-01T00:00:00Z", "online_state": "online"})
@@ -135,6 +141,49 @@ class AgentClientTests(unittest.TestCase):
         result = self.client.flush_queue()
         self.assertEqual((result["accepted"], result["conflict"], result["invalid"]), (1, 1, 1))
         self.assertEqual([x["idempotency_key"] for x in json.loads(self.queue.read_text())["items"]], ["conflict", "invalid"])
+
+    def test_transient_5xx_write_is_queued_once_for_idempotent_replay(self):
+        Handler.mode = "single_503"
+        before = len(Handler.single)
+        result = self.client.write_operation(self.op("service-unavailable"), "stable-503-key")
+        self.assertEqual(result, {"result": "queued", "idempotency_key": "stable-503-key"})
+        self.assertEqual(len(Handler.single) - before, 1, "the failed write must not be retried inline")
+        queued = json.loads(self.queue.read_text())["items"]
+        self.assertEqual(queued, [{"idempotency_key": "stable-503-key", **self.op("service-unavailable")}])
+
+        Handler.mode = "online"
+        result = self.client.flush_queue()
+        self.assertEqual(result["accepted"], 1)
+        replay = Handler.batches[-1]["operations"][0]
+        first_key, first_body = Handler.single[-1]
+        self.assertEqual(first_key, replay["idempotency_key"])
+        self.assertEqual(first_key, "stable-503-key")
+        self.assertEqual(first_body, {k: v for k, v in replay.items() if k != "idempotency_key"})
+        self.assertEqual(json.loads(self.queue.read_text())["items"], [])
+
+    def test_4xx_write_is_not_queued_and_5xx_queueing_can_be_disabled(self):
+        Handler.mode = "single_422"
+        with self.assertRaises(AgentHTTPError) as caught:
+            self.client.write_operation(self.op("invalid"), "invalid-key")
+        self.assertEqual(caught.exception.status, 422)
+        self.assertFalse(self.queue.exists(), "terminal validation errors must remain caller-visible")
+
+        Handler.mode = "single_503"
+        with self.assertRaises(AgentHTTPError) as caught:
+            self.client.write_operation(self.op("no-queue"), "no-queue-key", queue_on_failure=False)
+        self.assertEqual(caught.exception.status, 503)
+        self.assertFalse(self.queue.exists())
+
+    def test_batch_5xx_preserves_every_item_for_a_later_explicit_flush(self):
+        self.client.queue_operation(self.op("first"), "first-key")
+        self.client.queue_operation(self.op("second"), "second-key")
+        before = json.loads(self.queue.read_text())["items"]
+        Handler.mode = "batch_503"
+        result = self.client.flush_queue()
+        self.assertEqual(result["server_error"], 503)
+        self.assertNotIn("http_error", result)
+        self.assertEqual((result["sent"], result["accepted"], result["retained"]), (0, 0, 2))
+        self.assertEqual(json.loads(self.queue.read_text())["items"], before)
 
     def test_http_auth_error_is_not_misreported_as_offline_and_keeps_queue(self):
         self.client.queue_operation(self.op("revoked"), "revoked-token-backlog")

@@ -166,8 +166,13 @@ class AgentClient:
             operation = {k: v for k, v in item[1].items() if k != "idempotency_key"}
             return self._request("POST", "/v1/agent/operations", operation,
                                  {"Idempotency-Key": idempotency_key})[1]
-        except AgentHTTPError:
-            raise
+        except AgentHTTPError as exc:
+            # A 5xx can arrive after the server committed the write. Persist the
+            # same idempotency key for a later explicit replay, never inline retry.
+            if not 500 <= exc.status <= 599 or not queue_on_failure:
+                raise
+            self._enqueue_item(*item)
+            return {"result": "queued", "idempotency_key": idempotency_key}
         except AgentClientError:
             if not queue_on_failure:
                 raise
@@ -249,7 +254,7 @@ class AgentClient:
                 try:
                     result = self._request("POST", "/v1/agent/operations/batch", {"operations": batch})[1]
                 except AgentHTTPError as exc:
-                    summary["http_error"] = exc.status
+                    summary["server_error" if 500 <= exc.status <= 599 else "http_error"] = exc.status
                     break
                 except AgentClientError:
                     summary["offline"] = True

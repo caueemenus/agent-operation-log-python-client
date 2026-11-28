@@ -10,7 +10,7 @@
 - `enroll()` 和 `claim()` 的 enrollment key/invite code 只作为本次内存请求参数使用，客户端不自动保存；调用方不得把它们打印或写日志。
 - 操作只允许 OpenAPI `OperationFields` 的字段：`operation_type`、`status`、`error_category`、`summary`、`target`、时间字段、关联 UUID 和 `details`。未知字段会被拒绝。
 - 客户端在入队前会对常见 Bearer/JWT/密钥前缀、疑似卡号及名字包含 `token`、`password`、`secret`、`api_key`、`cookie` 等的 details 字段尽量脱敏。脱敏不是安全许可：严禁写入提示词、对话正文、密码、API key、验证码、卡号、enrollment key 或 token。
-- 仅对网络异常自动入队；HTTP 4xx/5xx 业务错误不会被静默当作离线成功。服务端仍是最终校验和脱敏方，部署前必须补齐逐 `operation_type` 的 details 白名单（当前 OpenAPI 明确列为缺口）。
+- 网络异常与 HTTP 5xx 可自动入队；单条写入始终使用调用方提供的稳定幂等键，5xx 结果可能不确定，因此只持久化等待后续显式补报，不在当前调用中自动重试。HTTP 4xx 不自动入队并继续抛给调用方。服务端仍是最终校验和脱敏方，部署前必须补齐逐 `operation_type` 的 details 白名单（当前 OpenAPI 明确列为缺口）。
 
 ## 启动与直接调用
 
@@ -35,7 +35,7 @@ PY
 
 注册和邀请领取与 OpenAPI 一致：`enroll(enrollment_key, display_name, kind, external_ref=None)` 调用 `POST /v1/agent/registration/enroll`，`claim(invite_code)` 调用 `POST /v1/agent/registration/claim`。服务端返回的 `access_token` 只在内存结果中交给调用方；客户端不替调用方持久化 token。pending 子窗口在服务端批准前不能心跳或写日志。
 
-`me()`、`heartbeat(status, current_task=None)` 分别调用 `/v1/agent/me`、`/v1/agent/heartbeat`。单条 `write_operation(fields, idempotency_key)` 调用 `/v1/agent/operations`，请求体仅包含操作字段，幂等键只通过 `Idempotency-Key` header 发送；成功响应是服务端的 `accepted` 或 `replayed`。网络失败且 `queue_on_failure=True` 时返回本地结果 `{"result":"queued"}`，然后把同一键和同一字段持久化，以便重试。
+`me()`、`heartbeat(status, current_task=None)` 分别调用 `/v1/agent/me`、`/v1/agent/heartbeat`。单条 `write_operation(fields, idempotency_key)` 调用 `/v1/agent/operations`，请求体仅包含操作字段，幂等键只通过 `Idempotency-Key` header 发送；成功响应是服务端的 `accepted` 或 `replayed`。网络失败或 5xx 且 `queue_on_failure=True` 时返回本地结果 `{"result":"queued"}`，然后把同一键和同一字段持久化；不自动在当前调用中重发。4xx（包括验证、认证、冲突）直接报错，`queue_on_failure=False` 时 5xx 也直接报错。
 
 ## 离线队列
 
@@ -49,7 +49,7 @@ result = client.flush_queue()
 #  'conflict': 1, 'invalid': 1, 'retained': 2}
 ```
 
-`flush_queue()` 使用 `/v1/agent/operations/batch`，每批最多 100 项。`accepted` 和 `replayed` 逐项移除；`conflict` 与 `invalid` 逐项保留，并在返回值中明确计数，方便人工修复但不得复用冲突键。连接/超时错误会设置 `offline: true`；服务端 HTTP 错误则设置 `http_error` 为状态码（例如撤销 token 后的 `401`）。两类请求级错误都保留未确认项，不会假装成功。服务端按数组顺序独立处理，因此允许部分成功。
+`flush_queue()` 使用 `/v1/agent/operations/batch`，每批最多 100 项。`accepted` 和 `replayed` 逐项移除；`conflict` 与 `invalid` 逐项保留，并在返回值中明确计数，方便人工修复但不得复用冲突键。网络/超时错误返回 `offline`；HTTP 5xx 返回 `server_error`，4xx 返回 `http_error`；两类 HTTP 错误都会原样保留全部未确认项，等待调用方显式重试。请求级认证错误不会假装成功。服务端按数组顺序独立处理，因此允许部分成功。
 
 ## 测试
 
@@ -61,7 +61,7 @@ python -m unittest discover -s tests -p 'test_agent_client.py' -v
 python tests/test_agent_client.py -v
 ```
 
-测试使用进程内 `ThreadingHTTPServer`，不依赖网络成功或真实 token，覆盖离线→上线批量补报、部分成功、冲突/无效保留、秘密不入队列、同键幂等、单条请求体不携带幂等键及基本 POSIX 加锁/权限。最新版全量 Python 测试为 15 项通过、1 项跳过；跳过的是未配置线上 `API_BASE` 的黑盒测试。
+测试使用进程内 `ThreadingHTTPServer`，不依赖网络成功或真实 token，覆盖离线→上线批量补报、部分成功、冲突/无效保留、秘密不入队列、同键幂等、单条请求体不携带幂等键及基本 POSIX 加锁/权限，并验证 5xx 后显式重放使用同一幂等键与 payload、4xx 不入队。v1.2.0 公开客户端专属测试为 14/14；这些测试不连接生产 API。
 
 ## 上线前缺口与边界
 
