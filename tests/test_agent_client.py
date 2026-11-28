@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "examples"))
-from agent_client import AgentClient, AgentHTTPError, _NoRedirectHandler
+from agent_client import AgentClient, AgentClientError, AgentHTTPError, _NoRedirectHandler
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -51,6 +51,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"results": results})
         elif self.path.endswith("/operations"):
             Handler.single.append((self.headers.get("Idempotency-Key"), body))
+            if Handler.mode == "single_empty":
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if Handler.mode == "single_null":
+                self._json(200, None)
+                return
+            if Handler.mode == "single_malformed":
+                raw = b'{"result":'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             if Handler.mode.startswith("single_"):
                 self._json(int(Handler.mode.split("_", 1)[1]), {"title": "temporary test response"})
                 return
@@ -161,6 +177,38 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(first_body, {k: v for k, v in replay.items() if k != "idempotency_key"})
         self.assertEqual(json.loads(self.queue.read_text())["items"], [])
 
+    def test_empty_or_malformed_2xx_write_is_queued_for_explicit_same_key_replay(self):
+        for mode, key in (("single_empty", "stable-empty-key"),
+                          ("single_null", "stable-null-key"),
+                          ("single_malformed", "stable-malformed-key")):
+            with self.subTest(mode=mode):
+                Handler.mode = mode
+                operation = self.op(mode)
+                before_single = len(Handler.single)
+                before_batches = len(Handler.batches)
+
+                result = self.client.write_operation(operation, key)
+
+                self.assertEqual(result, {"result": "queued", "idempotency_key": key})
+                self.assertEqual(len(Handler.single) - before_single, 1,
+                                 "an ambiguous 2xx write must not be retried inline")
+                self.assertEqual(len(Handler.batches), before_batches,
+                                 "replay must wait for an explicit flush")
+                queued = json.loads(self.queue.read_text())["items"]
+                self.assertEqual(queued, [{"idempotency_key": key, **operation}])
+
+                Handler.mode = "online"
+                result = self.client.flush_queue()
+
+                self.assertEqual(result["accepted"], 1)
+                self.assertEqual(len(Handler.batches) - before_batches, 1)
+                replay = Handler.batches[-1]["operations"][0]
+                first_key, first_body = Handler.single[before_single]
+                self.assertEqual(first_key, key)
+                self.assertEqual(replay["idempotency_key"], key)
+                self.assertEqual(first_body, {k: v for k, v in replay.items() if k != "idempotency_key"})
+                self.assertEqual(json.loads(self.queue.read_text())["items"], [])
+
     def test_4xx_write_is_not_queued_and_5xx_queueing_can_be_disabled(self):
         Handler.mode = "single_422"
         with self.assertRaises(AgentHTTPError) as caught:
@@ -172,6 +220,11 @@ class AgentClientTests(unittest.TestCase):
         with self.assertRaises(AgentHTTPError) as caught:
             self.client.write_operation(self.op("no-queue"), "no-queue-key", queue_on_failure=False)
         self.assertEqual(caught.exception.status, 503)
+        self.assertFalse(self.queue.exists())
+
+        Handler.mode = "single_null"
+        with self.assertRaises(AgentClientError):
+            self.client.write_operation(self.op("ambiguous-no-queue"), "ambiguous-no-queue-key", queue_on_failure=False)
         self.assertFalse(self.queue.exists())
 
     def test_batch_5xx_preserves_every_item_for_a_later_explicit_flush(self):

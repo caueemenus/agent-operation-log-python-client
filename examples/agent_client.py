@@ -113,7 +113,8 @@ class AgentClient:
             self.queue_path.parent.mkdir(parents=True, exist_ok=True)
 
     def _request(self, method: str, path: str, body: dict[str, Any] | None = None,
-                 headers: dict[str, str] | None = None, auth: bool = True) -> tuple[int, Any]:
+                 headers: dict[str, str] | None = None, auth: bool = True,
+                 uncertain_write: bool = False) -> tuple[int, Any]:
         data = None if body is None else json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         hdrs = {"Accept": "application/json"}
         if data is not None:
@@ -129,7 +130,13 @@ class AgentClient:
             opener = urllib.request.build_opener(_NoRedirectHandler())
             with opener.open(req, timeout=self.timeout) as response:
                 raw = response.read()
-                return response.status, json.loads(raw) if raw else None
+                try:
+                    payload = json.loads(raw) if raw else None
+                except (ValueError, UnicodeError):
+                    if uncertain_write:
+                        raise AgentClientError("successful write response was not valid JSON") from None
+                    raise
+                return response.status, payload
         except urllib.error.HTTPError as exc:
             try:
                 payload = json.loads(exc.read() or b"{}")
@@ -164,8 +171,11 @@ class AgentClient:
         item = self._queue_item(fields, idempotency_key)
         try:
             operation = {k: v for k, v in item[1].items() if k != "idempotency_key"}
-            return self._request("POST", "/v1/agent/operations", operation,
-                                 {"Idempotency-Key": idempotency_key})[1]
+            result = self._request("POST", "/v1/agent/operations", operation,
+                                   {"Idempotency-Key": idempotency_key}, uncertain_write=True)[1]
+            if result is None:
+                raise AgentClientError("successful write response was empty or null")
+            return result
         except AgentHTTPError as exc:
             # A 5xx can arrive after the server committed the write. Persist the
             # same idempotency key for a later explicit replay, never inline retry.

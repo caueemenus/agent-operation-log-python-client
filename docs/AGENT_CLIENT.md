@@ -10,7 +10,7 @@
 - `enroll()` 和 `claim()` 的 enrollment key/invite code 只作为本次内存请求参数使用，客户端不自动保存；调用方不得把它们打印或写日志。
 - 操作只允许 OpenAPI `OperationFields` 的字段：`operation_type`、`status`、`error_category`、`summary`、`target`、时间字段、关联 UUID 和 `details`。未知字段会被拒绝。
 - 客户端在入队前会对常见 Bearer/JWT/密钥前缀、疑似卡号及名字包含 `token`、`password`、`secret`、`api_key`、`cookie` 等的 details 字段尽量脱敏。脱敏不是安全许可：严禁写入提示词、对话正文、密码、API key、验证码、卡号、enrollment key 或 token。
-- 网络异常与 HTTP 5xx 可自动入队；单条写入始终使用调用方提供的稳定幂等键，5xx 结果可能不确定，因此只持久化等待后续显式补报，不在当前调用中自动重试。HTTP 4xx 不自动入队并继续抛给调用方。服务端仍是最终校验和脱敏方，部署前必须补齐逐 `operation_type` 的 details 白名单（当前 OpenAPI 明确列为缺口）。
+- 网络异常、HTTP 5xx，以及单条写入收到空/null 或无法解析的 2xx 响应时可自动入队；这些响应无法确认服务端是否已提交，因此只持久化等待后续显式补报，不在当前调用中自动重试。HTTP 4xx 不自动入队并继续抛给调用方。服务端仍是最终校验和脱敏方，部署前必须补齐逐 `operation_type` 的 details 白名单（当前 OpenAPI 明确列为缺口）。
 
 ## 启动与直接调用
 
@@ -35,7 +35,7 @@ PY
 
 注册和邀请领取与 OpenAPI 一致：`enroll(enrollment_key, display_name, kind, external_ref=None)` 调用 `POST /v1/agent/registration/enroll`，`claim(invite_code)` 调用 `POST /v1/agent/registration/claim`。服务端返回的 `access_token` 只在内存结果中交给调用方；客户端不替调用方持久化 token。pending 子窗口在服务端批准前不能心跳或写日志。
 
-`me()`、`heartbeat(status, current_task=None)` 分别调用 `/v1/agent/me`、`/v1/agent/heartbeat`。单条 `write_operation(fields, idempotency_key)` 调用 `/v1/agent/operations`，请求体仅包含操作字段，幂等键只通过 `Idempotency-Key` header 发送；成功响应是服务端的 `accepted` 或 `replayed`。网络失败或 5xx 且 `queue_on_failure=True` 时返回本地结果 `{"result":"queued"}`，然后把同一键和同一字段持久化；不自动在当前调用中重发。4xx（包括验证、认证、冲突）直接报错，`queue_on_failure=False` 时 5xx 也直接报错。
+`me()`、`heartbeat(status, current_task=None)` 分别调用 `/v1/agent/me`、`/v1/agent/heartbeat`。单条 `write_operation(fields, idempotency_key)` 调用 `/v1/agent/operations`，请求体仅包含操作字段，幂等键只通过 `Idempotency-Key` header 发送；成功响应是服务端的 `accepted` 或 `replayed`。网络失败、5xx，或无法确认结果的空/null/格式错误 2xx，且 `queue_on_failure=True` 时返回本地结果 `{"result":"queued"}`，然后把同一键和同一字段持久化；不自动在当前调用中重发。4xx（包括验证、认证、冲突）直接报错，`queue_on_failure=False` 时失败继续抛给调用方。
 
 ## 离线队列
 
